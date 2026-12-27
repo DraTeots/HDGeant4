@@ -30,7 +30,7 @@ double GlueXSensitiveDetectorFCAL::MIP_ENERGY_SCALE_FACTOR = 1.55;
 // step, the kinetic energy taken as falling evenly along it. Slow and neutral particles give no light. Electrons under the
 // production cut are not tracked; the energy they leave gives no light here and is part of the energy scale below.
 static const double REFRACTIVE_INDEX = 1.62;            // F8-00 lead glass
-static const double CHERENKOV_ENERGY_SCALE = 9.486*MeV/cm; // set on simulated photons of 1 to 4 GeV in the middle of the glass
+static const double CHERENKOV_ENERGY_SCALE = 9.445*MeV/cm; // set on simulated photons of 1 to 4 GeV in the middle of the glass
 
 static double CherenkovPath(double charge, double mass, double Tin, double Tout, double length)
 {
