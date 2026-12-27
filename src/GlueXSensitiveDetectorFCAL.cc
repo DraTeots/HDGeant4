@@ -26,6 +26,28 @@
 double GlueXSensitiveDetectorFCAL::SHOWER_ENERGY_SCALE_FACTOR =  1.0;
 double GlueXSensitiveDetectorFCAL::MIP_ENERGY_SCALE_FACTOR = 1.55;
 
+// Cherenkov light of a step in the lead glass, as a path length: the step length times the mean of 1 - 1/(n beta)^2 over the
+// step, the kinetic energy taken as falling evenly along it. Slow and neutral particles give no light. Electrons under the
+// production cut are not tracked; the energy they leave gives no light here and is part of the energy scale below.
+static const double REFRACTIVE_INDEX = 1.62;            // F8-00 lead glass
+static const double CHERENKOV_ENERGY_SCALE = 8.0*MeV/cm;  // set on simulated photons of 1 to 4 GeV in the middle of the glass
+
+static double CherenkovPath(double charge, double mass, double Tin, double Tout, double length)
+{
+   if (charge == 0 || mass <= 0 || length <= 0)
+      return 0;
+   const int n = 10;
+   double sum = 0;
+   for (int i=0; i < n; ++i) {
+      double gamma = 1 + (Tin + (Tout - Tin) * (i + 0.5) / n) / mass;
+      double beta2 = 1 - 1 / (gamma * gamma);
+      double nb2 = REFRACTIVE_INDEX * REFRACTIVE_INDEX * beta2;
+      if (nb2 > 1)
+         sum += 1 - 1 / nb2;
+   }
+   return length * sum / n;
+}
+
 // Cutoff on the number of allowed hits per block
 int GlueXSensitiveDetectorFCAL::MAX_HITS = 100;
 
@@ -206,18 +228,15 @@ G4bool GlueXSensitiveDetectorFCAL::ProcessHits(G4Step* step,
  
       if (touch->GetVolume()->GetName() == "LGBL") {
          double dist = 0.5 * LENGTH_OF_BLOCK - xlocal[2];
-         double dEcorr = dEsum * exp(-dist / ATTENUATION_LENGTH);
          double tcorr = t + dist / C_EFFECTIVE;
 
-         // Apply effective response corrections, depending on particle type
-         double pmass = track->GetDynamicParticle()->GetMass();
-         if (pmass < 1 * MeV) { // must be one of e+,e-,gamma
-            dEcorr *= SHOWER_ENERGY_SCALE_FACTOR;
-         }
-         else {
-            double gamma = Ein / pmass; // nothing massless here
-            dEcorr *= (gamma > 1.25)? MIP_ENERGY_SCALE_FACTOR : 0;
-         }
+         // Signal of the step: Cherenkov light reaching the back of the block, in units of energy
+         double light = CherenkovPath(track->GetDefinition()->GetPDGCharge(),
+                                      track->GetDynamicParticle()->GetMass(),
+                                      step->GetPreStepPoint()->GetKineticEnergy(),
+                                      step->GetPostStepPoint()->GetKineticEnergy(),
+                                      step->GetStepLength());
+         double dEcorr = CHERENKOV_ENERGY_SCALE * light * exp(-dist / ATTENUATION_LENGTH);
 
          if (dEcorr == 0)
             return true;
