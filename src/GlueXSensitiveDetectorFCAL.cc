@@ -5,6 +5,9 @@
 // version: october 25, 2016
 
 #include "GlueXSensitiveDetectorFCAL.hh"
+#include "GlueXLeadGlassLightTime.hh"
+#include "G4SystemOfUnits.hh"
+#include "G4PhysicalConstants.hh"
 #include "GlueXDetectorConstruction.hh"
 #include "GlueXPrimaryGeneratorAction.hh"
 #include "GlueXUserEventInformation.hh"
@@ -39,6 +42,11 @@ int GlueXSensitiveDetectorFCAL::CENTRAL_ROW = 29;
 // Light propagation parameters in forward calorimeter
 double GlueXSensitiveDetectorFCAL::ATTENUATION_LENGTH = 100.*cm;
 double GlueXSensitiveDetectorFCAL::C_EFFECTIVE = 15.*cm/ns;
+
+// Travel time of the light in a block, environment variable GLASS_LIGHT_TIME:
+// 0 (default) one speed C_EFFECTIVE; 1 one speed c/n^2, the Cherenkov light of a track along the block;
+// 2, 3 by the angle of the track to the block, median and first tenth of the light collected at the back
+int GlueXSensitiveDetectorFCAL::LIGHT_TIME_MODE = 0;
 
 // Minimum hit time difference for two hits on the same block
 double GlueXSensitiveDetectorFCAL::TWO_HIT_TIME_RESOL = 75.*ns;
@@ -87,6 +95,17 @@ GlueXSensitiveDetectorFCAL::GlueXSensitiveDetectorFCAL(const G4String& name)
       THRESH_MEV = fcal_parms.at("FCAL_THRESH_MEV");
 
       G4cout << "FCAL: ALL parameters loaded from ccdb" << G4endl;
+
+      if (const char *mode = getenv("GLASS_LIGHT_TIME")) {
+         std::string m(mode);
+         if (m != "0" && m != "1" && m != "2" && m != "3") {
+            G4cerr << "Error in GlueXSensitiveDetectorFCAL constructor - "
+                   << "GLASS_LIGHT_TIME must be 0, 1, 2 or 3, not " << m << G4endl;
+            exit(-1);
+         }
+         LIGHT_TIME_MODE = m[0] - '0';
+      }
+      G4cout << "FCAL: light time mode " << LIGHT_TIME_MODE << G4endl;
    }
 }
 
@@ -124,6 +143,23 @@ void GlueXSensitiveDetectorFCAL::Initialize(G4HCofThisEvent* hce)
    G4SDManager *sdm = G4SDManager::GetSDMpointer();
    hce->AddHitsCollection(sdm->GetCollectionID(collectionName[0]), fBlocksMap);
    hce->AddHitsCollection(sdm->GetCollectionID(collectionName[1]), fPointsMap);
+}
+
+double GlueXSensitiveDetectorFCAL::LightTime(double dist, double cosTheta)
+{
+   if (LIGHT_TIME_MODE == 1)
+      return dist * LGLT_INDEX * LGLT_INDEX / c_light;
+   const double (*table)[LGLT_ND] = (LIGHT_TIME_MODE == 2)? LGLT_MEDIAN : LGLT_FIRST_TENTH;
+   double a = acos(std::max(-1., std::min(1., cosTheta))) / deg / 10;
+   int ia = std::min(int(a), LGLT_NA - 2);
+   double fa = a - ia;
+   double d = std::max(LGLT_DISTANCE[0], std::min(LGLT_DISTANCE[LGLT_ND - 1], dist / cm));
+   int id = 0;
+   while (id < LGLT_ND - 2 && d > LGLT_DISTANCE[id + 1])
+      ++id;
+   double fd = (d - LGLT_DISTANCE[id]) / (LGLT_DISTANCE[id + 1] - LGLT_DISTANCE[id]);
+   return ((1 - fa) * ((1 - fd) * table[ia][id] + fd * table[ia][id + 1]) +
+           fa * ((1 - fd) * table[ia + 1][id] + fd * table[ia + 1][id + 1])) * ns;
 }
 
 G4bool GlueXSensitiveDetectorFCAL::ProcessHits(G4Step* step, 
@@ -208,6 +244,11 @@ G4bool GlueXSensitiveDetectorFCAL::ProcessHits(G4Step* step,
          double dist = 0.5 * LENGTH_OF_BLOCK - xlocal[2];
          double dEcorr = dEsum * exp(-dist / ATTENUATION_LENGTH);
          double tcorr = t + dist / C_EFFECTIVE;
+         if (LIGHT_TIME_MODE > 0) {
+            double p = pin.mag();
+            double cosTheta = (p > 0)? local_from_global.TransformAxis(pin)[2] / p : 1;
+            tcorr = t + LightTime(dist, cosTheta);
+         }
 
          // Apply effective response corrections, depending on particle type
          double pmass = track->GetDynamicParticle()->GetMass();

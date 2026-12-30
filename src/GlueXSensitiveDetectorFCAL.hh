@@ -48,6 +48,8 @@ class GlueXSensitiveDetectorFCAL : public G4VSensitiveDetector
    static double ACTIVE_RADIUS;
    static double ATTENUATION_LENGTH;
    static double C_EFFECTIVE;
+   static int LIGHT_TIME_MODE; // see LightTime()
+   static double LightTime(double dist, double cosTheta);
    static double TWO_HIT_TIME_RESOL;
    static double THRESH_MEV;
    static double SHOWER_ENERGY_SCALE_FACTOR;
