@@ -5,6 +5,10 @@
 // version: october 25, 2016
 
 #include "GlueXSensitiveDetectorFCAL.hh"
+#include "G4SystemOfUnits.hh"
+#include "G4PhysicalConstants.hh"
+#include <fstream>
+#include <algorithm>
 #include "GlueXDetectorConstruction.hh"
 #include "GlueXPrimaryGeneratorAction.hh"
 #include "GlueXUserEventInformation.hh"
@@ -39,6 +43,91 @@ int GlueXSensitiveDetectorFCAL::CENTRAL_ROW = 29;
 // Light propagation parameters in forward calorimeter
 double GlueXSensitiveDetectorFCAL::ATTENUATION_LENGTH = 100.*cm;
 double GlueXSensitiveDetectorFCAL::C_EFFECTIVE = 15.*cm/ns;
+
+// Light of a block, for measurements only, everything off by default. Environment variables:
+// GLASS_LIGHT       0 deposited energy times exp(-d/ATTENUATION_LENGTH); 1 Cherenkov light of the step times the same factor;
+//                   2 Cherenkov light times the collected share by the angle of the step and its distance to the back
+// GLASS_LIGHT_TIME  0 d/C_EFFECTIVE; 1 d n^2/c, a track along the block; 2, 3 median and first tenth of the collected light
+// GLASS_LIGHT_TABLE file with the shares and times, needed for GLASS_LIGHT 2 and GLASS_LIGHT_TIME 2, 3
+int GlueXSensitiveDetectorFCAL::LIGHT_MODE = 0;
+int GlueXSensitiveDetectorFCAL::LIGHT_TIME_MODE = 0;
+static const double REFRACTIVE_INDEX = 1.62;
+static const double CHERENKOV_ENERGY_SCALE = 9.445*MeV/cm;
+static std::vector<double> lightDistance;   // cm, rising
+static std::vector<double> lightTable[3];   // share, median time, first tenth (ns); rows of 10 degrees from 0 to 180, columns by distance
+static double lightScale = 0;               // energy per share and light path of 1 cm
+
+static double LightTable(int k, double dist, double cosTheta)
+{
+   int nd = lightDistance.size();
+   double a = acos(std::max(-1., std::min(1., cosTheta))) / deg / 10;
+   int ia = std::min(int(a), 17);
+   double fa = a - ia;
+   double d = std::max(lightDistance[0], std::min(lightDistance[nd - 1], dist / cm));
+   int id = 0;
+   while (id < nd - 2 && d > lightDistance[id + 1])
+      ++id;
+   double fd = (d - lightDistance[id]) / (lightDistance[id + 1] - lightDistance[id]);
+   const std::vector<double> &t = lightTable[k];
+   return (1 - fa) * ((1 - fd) * t[ia * nd + id] + fd * t[ia * nd + id + 1]) +
+          fa * ((1 - fd) * t[(ia + 1) * nd + id] + fd * t[(ia + 1) * nd + id + 1]);
+}
+
+static int LightSwitch(const char *name, int most)
+{
+   const char *v = getenv(name);
+   if (v == 0)
+      return 0;
+   if (v[0] < '0' || v[0] > '0' + most || v[1] != 0) {
+      G4cerr << "Error in GlueXSensitiveDetectorFCAL constructor - " << name
+             << " must be 0 to " << most << ", not " << v << G4endl;
+      exit(-1);
+   }
+   return v[0] - '0';
+}
+
+static void ReadLightTable()
+{
+   const char *name = getenv("GLASS_LIGHT_TABLE");
+   std::ifstream in(name ? name : "");
+   int nd = 0;
+   in >> lightScale >> nd;
+   bool good = in && lightScale > 0 && nd > 1 && nd < 100;
+   if (good) {
+      lightDistance.assign(nd, 0);
+      for (int i=0; i < nd; ++i)
+         in >> lightDistance[i];
+      for (int k=0; k < 3; ++k) {
+         lightTable[k].assign(19 * nd, 0);
+         for (int i=0; i < 19 * nd; ++i) {
+            in >> lightTable[k][i];
+            good = good && in && lightTable[k][i] >= 0;
+         }
+      }
+   }
+   if (! good) {
+      G4cerr << "Error in GlueXSensitiveDetectorFCAL constructor - "
+             << "GLASS_LIGHT_TABLE not given, missing or incomplete" << G4endl;
+      exit(-1);
+   }
+}
+
+// Cherenkov light of a step as a path length: the step length times the mean of 1 - 1/(n beta)^2 over the step, the kinetic
+// energy taken as falling evenly along it. Slow and neutral particles give no light.
+static double CherenkovPath(double charge, double mass, double Tin, double Tout, double length)
+{
+   if (charge == 0 || mass <= 0 || length <= 0)
+      return 0;
+   const int n = 10;
+   double sum = 0;
+   for (int i=0; i < n; ++i) {
+      double gamma = 1 + (Tin + (Tout - Tin) * (i + 0.5) / n) / mass;
+      double nb2 = REFRACTIVE_INDEX * REFRACTIVE_INDEX * (1 - 1 / (gamma * gamma));
+      if (nb2 > 1)
+         sum += 1 - 1 / nb2;
+   }
+   return length * sum / n;
+}
 
 // Minimum hit time difference for two hits on the same block
 double GlueXSensitiveDetectorFCAL::TWO_HIT_TIME_RESOL = 75.*ns;
@@ -87,6 +176,13 @@ GlueXSensitiveDetectorFCAL::GlueXSensitiveDetectorFCAL(const G4String& name)
       THRESH_MEV = fcal_parms.at("FCAL_THRESH_MEV");
 
       G4cout << "FCAL: ALL parameters loaded from ccdb" << G4endl;
+
+      LIGHT_MODE = LightSwitch("GLASS_LIGHT", 2);
+      LIGHT_TIME_MODE = LightSwitch("GLASS_LIGHT_TIME", 3);
+      if (LIGHT_MODE == 2 || LIGHT_TIME_MODE > 1)
+         ReadLightTable();
+      G4cout << "FCAL: light mode " << LIGHT_MODE << ", light time mode " << LIGHT_TIME_MODE
+             << ", energy per light " << lightScale << G4endl;
    }
 }
 
@@ -217,6 +313,24 @@ G4bool GlueXSensitiveDetectorFCAL::ProcessHits(G4Step* step,
          else {
             double gamma = Ein / pmass; // nothing massless here
             dEcorr *= (gamma > 1.25)? MIP_ENERGY_SCALE_FACTOR : 0;
+         }
+
+         if (LIGHT_MODE > 0 || LIGHT_TIME_MODE > 0) {
+            double p = pin.mag();
+            double cosTheta = (p > 0)? local_from_global.TransformAxis(pin)[2] / p : 1;
+            if (LIGHT_TIME_MODE == 1)
+               tcorr = t + dist * REFRACTIVE_INDEX * REFRACTIVE_INDEX / c_light;
+            else if (LIGHT_TIME_MODE > 1)
+               tcorr = t + LightTable(LIGHT_TIME_MODE - 1, dist, cosTheta) * ns;
+            if (LIGHT_MODE > 0) {
+               double light = CherenkovPath(track->GetDefinition()->GetPDGCharge(), pmass,
+                                            step->GetPreStepPoint()->GetKineticEnergy(),
+                                            step->GetPostStepPoint()->GetKineticEnergy(),
+                                            step->GetStepLength());
+               dEcorr = (LIGHT_MODE == 1)?
+                        CHERENKOV_ENERGY_SCALE * light * exp(-dist / ATTENUATION_LENGTH) :
+                        lightScale * MeV/cm * light * LightTable(0, dist, cosTheta);
+            }
          }
 
          if (dEcorr == 0)
