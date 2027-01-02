@@ -22,6 +22,7 @@
 
 #include "G4DecayPhysics.hh"
 #include "G4EmStandardPhysics_option1.hh"
+#include "G4EmStandardPhysics_option4.hh"
 #include "G4EmExtraPhysics.hh"
 #include "G4ProductionCutsTable.hh"
 #include "G4EmParameters.hh"
@@ -86,7 +87,17 @@ GlueXPhysicsList::GlueXPhysicsList(const GlueXDetectorConstruction *geometry,
    }
 
    // EM Physics
-   RegisterPhysics( new G4EmStandardPhysics_option1(verbosity) );
+   // card EMPHYS 4 selects the precise list of Geant4, the default stays option 1
+   std::map<int,int> emphys;
+   if (fOptions->Find("EMPHYS", emphys) && emphys.find(1) != emphys.end()
+       && emphys[1] == 4)
+   {
+      RegisterPhysics( new G4EmStandardPhysics_option4(verbosity) );
+      G4cout << "GlueXPhysicsList: electromagnetic physics option 4" << G4endl;
+   }
+   else {
+      RegisterPhysics( new G4EmStandardPhysics_option1(verbosity) );
+   }
 
    // Synchroton Radiation & GN Physics
    RegisterPhysics( new G4EmExtraPhysics(verbosity) );

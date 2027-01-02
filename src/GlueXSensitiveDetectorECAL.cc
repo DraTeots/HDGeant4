@@ -8,6 +8,7 @@
 #include "GlueXUserEventInformation.hh"
 #include "GlueXUserTrackInformation.hh"
 #include "HddmOutput.hh"
+#include "GlueXUserOptions.hh"
 
 #include "G4VPhysicalVolume.hh"
 #include "G4PVPlacement.hh"
@@ -16,10 +17,47 @@
 #include "G4Step.hh"
 #include "G4SDManager.hh"
 #include "G4ios.hh"
+#include "G4SystemOfUnits.hh"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <vector>
 
 #include <JANA/JApplication.h>
 #include <JANA/Calibrations/JCalibrationManager.h>
 
+
+// Light lost where a charged particle deposits energy densely (quenching).
+// Card ECALQUENCH, values: mode, kB in g/(MeV cm2), slope, lowest weight.
+//   mode 0 (default): none
+//   mode 1: 1 - slope * log(kB * dE/dx), kept between the lowest weight and 1
+//   mode 2: Birks' law, 1 / (1 + kB * dE/dx)
+static double LightWeight(const G4Step *step, double dE)
+{
+   static const std::vector<double> q = [] {
+      std::vector<double> v(4, 0.);
+      std::map<int,double> card;
+      GlueXUserOptions *opts = GlueXUserOptions::GetInstance();
+      if (opts && opts->Find("ECALQUENCH", card)) {
+         for (int i = 0; i < 4; ++i)
+            if (card.find(i + 1) != card.end())
+               v[i] = card[i + 1];
+         G4cout << "GlueXSensitiveDetectorECAL: quenching mode " << v[0]
+                << " kB " << v[1] << " slope " << v[2]
+                << " lowest weight " << v[3] << G4endl;
+      }
+      return v;
+   }();
+   if (q[0] == 0 || step->GetPreStepPoint()->GetCharge() == 0 ||
+       step->GetStepLength() <= 0)
+      return 1;
+   double density = step->GetPreStepPoint()->GetMaterial()->GetDensity();
+   double dEdx = dE / step->GetStepLength() / density / (MeV*cm2/g);
+   if (q[0] == 2)
+      return 1 / (1 + q[1] * dEdx);
+   return std::min(1., std::max(q[3], 1 - q[2] * std::log(q[1] * dEdx)));
+}
 
 // Cutoff on the number of allowed hits per block
 int GlueXSensitiveDetectorECAL::MAX_HITS = 100;
@@ -196,7 +234,8 @@ G4bool GlueXSensitiveDetectorECAL::ProcessHits(G4Step* step,
  
       if (touch->GetVolume()->GetName() == "XTBL") {
          double dist = 0.5 * LENGTH_OF_BLOCK - xlocal[2];
-         double dEcorr = dEsum * exp(-dist / ATTENUATION_LENGTH);
+         double dEcorr = dEsum * exp(-dist / ATTENUATION_LENGTH)
+                              * LightWeight(step, dEsum);
          double tcorr = t + dist / C_EFFECTIVE;
 
          // Add the hit to the hits vector, maintaining strict time ordering
